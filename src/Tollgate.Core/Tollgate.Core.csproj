@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Domain: keys, policies, budgets, prices, outcomes and error codes. No dependency on storage or hosting. -->
+  <PropertyGroup>
+    <RootNamespace>Tollgate.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

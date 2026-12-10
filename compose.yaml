@@ -1,0 +1,100 @@
+# One command starts the database, the maintenance step, the simulated provider and the gateway:
+#   docker compose up --build --wait
+# Console and gateway http://localhost:8090 · simulated provider http://localhost:8091 · PostgreSQL localhost:5434
+# The default passwords below are for this local stack only; override them in .env (see .env.example).
+name: tollgate
+
+x-dotnet-build-args: &dotnet-build-args
+  SDK_IMAGE: ${TOLLGATE_SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
+  RUNTIME_IMAGE: ${TOLLGATE_RUNTIME_IMAGE:-mcr.microsoft.com/dotnet/aspnet:10.0}
+
+x-gateway-build-args: &gateway-build-args
+  <<: *dotnet-build-args
+  NODE_IMAGE: ${TOLLGATE_NODE_IMAGE:-node:24-alpine}
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: tollgate
+      POSTGRES_USER: tollgate_owner
+      POSTGRES_PASSWORD: ${TOLLGATE_OWNER_PASSWORD:-local-owner-only}
+      TOLLGATE_APP_PASSWORD: ${TOLLGATE_APP_PASSWORD:-local-app-only}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tollgate_owner -d tollgate"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # migrations, ledger partitions, privileges of tollgate_app and the demonstration seed, as the owner role; then exits
+  migrate:
+    build:
+      context: .
+      dockerfile: deploy/gateway.Dockerfile
+      args: *gateway-build-args
+    image: tollgate/gateway:dev
+    command: ["migrate"]
+    environment:
+      ConnectionStrings__Default: "Host=db;Port=5432;Database=tollgate;Username=tollgate_owner;Password=${TOLLGATE_OWNER_PASSWORD:-local-owner-only}"
+      Demo__Enabled: "true"
+      # synthetic traffic for the month to date, so the console has data on first start
+      Demo__History: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  fakeprovider:
+    build:
+      context: .
+      dockerfile: deploy/fakeprovider.Dockerfile
+      args: *dotnet-build-args
+    image: tollgate/fakeprovider:dev
+    environment:
+      FakeProvider__ApiKey: ${TOLLGATE_PROVIDER_KEY:-local-provider-only}
+    ports:
+      - "127.0.0.1:8091:8080"
+
+  gateway:
+    build:
+      context: .
+      dockerfile: deploy/gateway.Dockerfile
+      args: *gateway-build-args
+    image: tollgate/gateway:dev
+    environment:
+      ConnectionStrings__Default: "Host=db;Port=5432;Database=tollgate;Username=tollgate_app;Password=${TOLLGATE_APP_PASSWORD:-local-app-only}"
+      Demo__Enabled: "true"
+      # empty: a random signing key per start, allowed only with the demonstration enabled
+      Jwt__SigningKey: ${TOLLGATE_JWT_SIGNING_KEY:-}
+      # provider addresses come from configuration only (ADR-10); the key is the provider credential, never a virtual key
+      Providers__simulated__BaseUrl: http://fakeprovider:8080/v1
+      Providers__simulated__ApiKey: ${TOLLGATE_PROVIDER_KEY:-local-provider-only}
+      # the guardrail models are mounted, not built into the image: fetch them once with ml/fetch_models.py and ml/quantize.py
+      Guardrails__InjectionModel: /models/injection/model.onnx
+      Guardrails__NamesModel: /models/names/model.int8.onnx
+      # account email (D-61): written as .eml files to ./artifacts/mail, so no inbox is needed locally. To send real mail
+      # through SMTP with the password from .NET User Secrets, add -f compose.secrets.yaml (see README, "Email").
+      Email__Provider: PickupDirectory
+      Email__PickupDirectory: /mail
+      Email__PublicUrl: ${TOLLGATE_PUBLIC_URL:-http://localhost:8090}
+      Email__FromAddress: ${TOLLGATE_EMAIL_FROM:-no-reply@tollgate.localhost}
+    volumes:
+      - ./models:/models:ro
+      - ./artifacts/mail:/mail
+    ports:
+      - "127.0.0.1:8090:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      fakeprovider:
+        condition: service_healthy
+
+volumes:
+  db-data:

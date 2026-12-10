@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- EF Core on PostgreSQL, migrations, partition and permission maintenance, demonstration seed. -->
+  <PropertyGroup>
+    <RootNamespace>Tollgate.Infrastructure</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Tollgate.Core\Tollgate.Core.csproj" />
+    <ProjectReference Include="..\Tollgate.Admission\Tollgate.Admission.csproj" />
+    <ProjectReference Include="..\Tollgate.Accounting\Tollgate.Accounting.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="EFCore.NamingConventions" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

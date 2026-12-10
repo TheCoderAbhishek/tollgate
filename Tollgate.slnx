@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Tollgate.Core/Tollgate.Core.csproj" />
+    <Project Path="src/Tollgate.Admission/Tollgate.Admission.csproj" />
+    <Project Path="src/Tollgate.Routing/Tollgate.Routing.csproj" />
+    <Project Path="src/Tollgate.Guardrails/Tollgate.Guardrails.csproj" />
+    <Project Path="src/Tollgate.Accounting/Tollgate.Accounting.csproj" />
+    <Project Path="src/Tollgate.Infrastructure/Tollgate.Infrastructure.csproj" />
+    <Project Path="src/Tollgate.Gateway/Tollgate.Gateway.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Tollgate.FakeProvider/Tollgate.FakeProvider.csproj" />
+    <Project Path="tools/Tollgate.Benchmark/Tollgate.Benchmark.csproj" />
+    <Project Path="tools/Tollgate.LoadTest/Tollgate.LoadTest.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Tollgate.UnitTests/Tollgate.UnitTests.csproj" />
+    <Project Path="tests/Tollgate.IntegrationTests/Tollgate.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

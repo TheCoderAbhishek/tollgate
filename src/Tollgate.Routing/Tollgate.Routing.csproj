@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Provider targets, the forwarder, streaming and time limits. From Day 3 also fallback and the circuit breaker (PRD section 12). -->
+  <PropertyGroup>
+    <RootNamespace>Tollgate.Routing</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Tollgate.Core\Tollgate.Core.csproj" />
+  </ItemGroup>
+</Project>

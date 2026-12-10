@@ -1,0 +1,12 @@
+{
+  "name": "tollgate-sdk-smoke-js",
+  "private": true,
+  "type": "module",
+  "description": "Smoke test of the official OpenAI SDK for JavaScript against Tollgate (NFR-12).",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "dependencies": {
+    "openai": "7.69.0"
+  }
+}

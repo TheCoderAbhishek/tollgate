@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The guardrail benchmark runner (FR-EV-01): the shipped guardrail code against the labelled prompt set. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Tollgate.Benchmark</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Tollgate.Core\Tollgate.Core.csproj" />
+    <ProjectReference Include="..\..\src\Tollgate.Guardrails\Tollgate.Guardrails.csproj" />
+  </ItemGroup>
+</Project>

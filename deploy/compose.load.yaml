@@ -1,0 +1,12 @@
+# The load test stack (PRD section 18.5): the gateway gets one processor and 2 GiB, as in the deployment view, and the
+# database starts without the synthetic history. Use its own project name so it never touches the demonstration data:
+#   docker compose -p tollgate-load -f compose.yaml -f deploy/compose.load.yaml up --build --wait
+#   dotnet run --project tools/Tollgate.LoadTest -c Release -- --run patterns --container tollgate-load-gateway-1
+#   docker compose -p tollgate-load down -v
+services:
+  migrate:
+    environment:
+      Demo__History: "false"
+  gateway:
+    cpus: 1.0
+    mem_limit: 2g

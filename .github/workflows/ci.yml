@@ -1,0 +1,190 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore Tollgate.slnx
+      - name: Build (warnings are errors)
+        run: dotnet build Tollgate.slnx -c Release --no-restore
+      - name: Unit tests
+        run: dotnet test tests/Tollgate.UnitTests -c Release --no-build --logger "trx;LogFileName=unit.trx"
+      - name: Integration tests (PostgreSQL 17 in a container)
+        run: dotnet test tests/Tollgate.IntegrationTests -c Release --no-build --logger "trx;LogFileName=integration.trx"
+      - name: Migrations are up to date with the model
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes --project src/Tollgate.Infrastructure --startup-project src/Tollgate.Infrastructure --no-build --configuration Release
+      - name: No vulnerable packages
+        run: |
+          dotnet list Tollgate.slnx package --vulnerable --include-transitive | tee vulnerable.txt
+          if grep -q "has the following vulnerable packages" vulnerable.txt; then exit 1; fi
+      - name: Benchmark prompt set is valid and reproducible
+        run: python3 -I benchmark/generate.py --check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: tests/**/TestResults/*.trx
+          if-no-files-found: ignore
+
+  # PRD section 18: the guardrail metrics gate the build. The models (about 1 GB) are fetched at pinned revisions and cached.
+  guardrail-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        id: models
+        with:
+          path: models
+          key: guardrail-models-${{ hashFiles('ml/fetch_models.py', 'ml/quantize.py', 'ml/requirements.txt') }}
+      - name: Python tools
+        run: python -m pip install -r ml/requirements.txt
+      - name: Fetch and quantise the models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          python ml/fetch_models.py
+          python ml/quantize.py
+      - name: Prompt set
+        run: python3 -I benchmark/generate.py
+      - name: Benchmark with the gates of PRD section 18
+        run: dotnet run --project tools/Tollgate.Benchmark -c Release -- --gate
+      - name: Classifier scores match the Python reference
+        run: |
+          dotnet run --project tools/Tollgate.Benchmark -c Release --no-build -- --parity scores.json
+          python ml/parity.py scores.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guardrail-benchmark
+          path: benchmark/reports/
+          if-no-files-found: ignore
+
+  console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - name: Install
+        run: npm ci --prefix console
+      - name: Type check
+        run: npm run typecheck --prefix console
+      - name: Build
+        run: npm run build --prefix console
+      - name: No vulnerable packages
+        run: npm audit --prefix console --audit-level=high
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - name: Install the OpenAI SDKs for Python and JavaScript
+        run: |
+          python -m pip install -r tests/sdk/python/requirements.txt
+          npm ci --prefix tests/sdk/js
+      - name: Guardrail models from the benchmark job's cache, when it has them
+        id: models
+        uses: actions/cache/restore@v4
+        with:
+          path: models
+          key: guardrail-models-${{ hashFiles('ml/fetch_models.py', 'ml/quantize.py', 'ml/requirements.txt') }}
+      - name: Console end-to-end tools
+        run: |
+          npm ci --prefix console
+          npx --prefix console playwright install --with-deps chromium
+      - name: Start the stack with one command
+        run: |
+          # the pickup directory of account email; the gateway runs as a non-root user
+          mkdir -p artifacts/mail && chmod 777 artifacts/mail
+          docker compose up --build --wait --wait-timeout 300
+      - name: Smoke test
+        run: python -I deploy/smoke.py
+      - name: OpenAI SDKs for .NET, Python and JavaScript through the gateway
+        run: python tests/sdk/run.py
+      - name: The scripted demonstration in the browser (docs/demo.md)
+        working-directory: console
+        env:
+          TOLLGATE_E2E_CLASSIFIER: ${{ steps.models.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: console-e2e
+          path: console/playwright-report/
+          if-no-files-found: ignore
+      - name: Load test, short profile, gateway on one processor (PRD section 18.5)
+        run: |
+          docker update --cpus 1 --memory 2g --memory-swap 2g tollgate-gateway-1
+          dotnet run --project tools/Tollgate.LoadTest -c Release -- --run patterns --short --container tollgate-gateway-1 --gate-p95-ms 30
+      - name: Load test with the classifier, reported and not gated (docs/load-test.md)
+        if: steps.models.outputs.cache-hit == 'true'
+        run: dotnet run --project tools/Tollgate.LoadTest -c Release -- --run all --short --container tollgate-gateway-1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-test
+          path: benchmark/reports/load-*.json
+          if-no-files-found: ignore
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop
+        if: always()
+        run: docker compose down -v

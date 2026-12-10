@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="NetArchTest.Rules" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Tollgate.Core\Tollgate.Core.csproj" />
+    <ProjectReference Include="..\..\src\Tollgate.Admission\Tollgate.Admission.csproj" />
+    <ProjectReference Include="..\..\src\Tollgate.Routing\Tollgate.Routing.csproj" />
+    <ProjectReference Include="..\..\src\Tollgate.Accounting\Tollgate.Accounting.csproj" />
+    <ProjectReference Include="..\..\src\Tollgate.Guardrails\Tollgate.Guardrails.csproj" />
+    <ProjectReference Include="..\..\src\Tollgate.Infrastructure\Tollgate.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\tools\Tollgate.FakeProvider\Tollgate.FakeProvider.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

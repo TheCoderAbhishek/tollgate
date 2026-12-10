@@ -1,0 +1,186 @@
+name: deploy
+
+# The last three stages of the delivery pipeline (PRD section 19.2): images, deployment, and the checks against the
+# public address. It runs after a green CI run on main, or by hand; by hand with an image tag it redeploys that tag,
+# which is how a rollback is done. Nothing runs until the repository variable DEPLOY_ENABLED is "true" and the
+# "demo" environment holds the settings listed in docs/deployment.md.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Redeploy an earlier image tag (a commit hash) instead of building; the maintenance job is skipped"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+  NAME: ${{ vars.TOLLGATE_NAME || 'tollgate' }}
+
+jobs:
+  images:
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' && inputs.image_tag == '' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      owner: ${{ steps.meta.outputs.owner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: meta
+        run: |
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # the models are part of the image (PRD section 19.2); the CI benchmark job caches them
+      - uses: actions/cache/restore@v4
+        id: models
+        with:
+          path: models
+          key: guardrail-models-${{ hashFiles('ml/fetch_models.py', 'ml/quantize.py', 'ml/requirements.txt') }}
+      - uses: actions/setup-python@v6
+        if: steps.models.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.13"
+      - name: Fetch and quantise the models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install -r ml/requirements.txt
+          python ml/fetch_models.py
+          python ml/quantize.py
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Gateway image with the models
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/gateway.Dockerfile
+          target: release
+          build-contexts: models=./models
+          build-args: CLASSIFIER=${{ vars.CLASSIFIER || 'model.onnx' }}
+          tags: ghcr.io/${{ steps.meta.outputs.owner }}/tollgate-gateway:${{ steps.meta.outputs.tag }}
+          push: true
+      - name: Simulated provider image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/fakeprovider.Dockerfile
+          tags: ghcr.io/${{ steps.meta.outputs.owner }}/tollgate-fakeprovider:${{ steps.meta.outputs.tag }}
+          push: true
+
+  deploy:
+    needs: images
+    if: >-
+      always() && vars.DEPLOY_ENABLED == 'true' &&
+      (needs.images.result == 'success' || (needs.images.result == 'skipped' && inputs.image_tag != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: demo
+      url: ${{ steps.bicep.outputs.url }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: image
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          tag="${{ inputs.image_tag || needs.images.outputs.tag }}"
+          echo "gateway=ghcr.io/$owner/tollgate-gateway:$tag" >> "$GITHUB_OUTPUT"
+          echo "fake=ghcr.io/$owner/tollgate-fakeprovider:$tag" >> "$GITHUB_OUTPUT"
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Infrastructure, with the gateway still on its current image
+        id: bicep
+        env:
+          OWNER_CONNECTION: ${{ secrets.DB_OWNER_CONNECTION_STRING }}
+          APP_CONNECTION: ${{ secrets.DB_APP_CONNECTION_STRING }}
+          JWT_KEY: ${{ secrets.JWT_SIGNING_KEY }}
+          PROVIDER_KEY: ${{ secrets.PROVIDER_KEY }}
+          # account email; the password is written to Key Vault, never to the container (D-61)
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          # only when the packages stay private: a token with read:packages that Container Apps keeps for pulls
+          GHCR_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          registry=()
+          if [ -n "$GHCR_TOKEN" ]; then registry=(registryUsername="$GITHUB_REPOSITORY_OWNER" registryPassword="$GHCR_TOKEN"); fi
+          current=$(az containerapp show -g "$RG" -n "$NAME-gateway" --query "properties.template.containers[0].image" -o tsv 2>/dev/null || true)
+          gateway="${current:-${{ steps.image.outputs.gateway }}}"
+          url=$(az deployment group create -g "$RG" -n "tollgate-${GITHUB_RUN_ID}" -f infra/main.bicep -p infra/main.parameters.json \
+            -p name="$NAME" gatewayImage="$gateway" jobImage="${{ steps.image.outputs.gateway }}" fakeProviderImage="${{ steps.image.outputs.fake }}" \
+               gatewayCpu="${{ vars.GATEWAY_CPU || '2.0' }}" gatewayMemory="${{ vars.GATEWAY_MEMORY || '4Gi' }}" \
+               ownerConnectionString="$OWNER_CONNECTION" appConnectionString="$APP_CONNECTION" jwtSigningKey="$JWT_KEY" providerKey="$PROVIDER_KEY" \
+               smtpHost="${{ vars.SMTP_HOST }}" smtpPort="${{ vars.SMTP_PORT || '587' }}" smtpUsername="${{ vars.SMTP_USERNAME }}" \
+               emailFromAddress="${{ vars.EMAIL_FROM_ADDRESS }}" smtpPassword="$SMTP_PASSWORD" \
+               "${registry[@]}" \
+            --query properties.outputs.gatewayUrl.value -o tsv)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Maintenance step (migrations stay compatible with the running version)
+        if: inputs.image_tag == ''
+        run: |
+          execution=$(az containerapp job start -g "$RG" -n "$NAME-migrate" --query name -o tsv)
+          for _ in $(seq 1 90); do
+            status=$(az containerapp job execution show -g "$RG" -n "$NAME-migrate" --job-execution-name "$execution" --query properties.status -o tsv)
+            echo "migrate: $status"
+            case "$status" in Succeeded) exit 0 ;; Failed|Stopped|Degraded) exit 1 ;; esac
+            sleep 10
+          done
+          exit 1
+      - name: The gateway moves to the new image
+        run: az containerapp update -g "$RG" -n "$NAME-gateway" --image "${{ steps.image.outputs.gateway }}" --query properties.latestRevisionName -o tsv
+      - name: Wait until it is ready (it starts from zero and loads the models)
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null --max-time 20 "${{ steps.bicep.outputs.url }}/health/ready"; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Smoke test against the public address
+        run: python -I deploy/smoke.py --gateway "${{ steps.bicep.outputs.url }}" --provider ""
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - name: The scripted demonstration against the public address
+        working-directory: console
+        env:
+          TOLLGATE_URL: ${{ steps.bicep.outputs.url }}
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: deploy-e2e
+          path: console/playwright-report/
+          if-no-files-found: ignore

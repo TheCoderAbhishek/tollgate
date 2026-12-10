@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Simulated provider (PRD section 18.2): the chat completions contract with known latency, usage and failures. -->
+  <PropertyGroup>
+    <RootNamespace>Tollgate.FakeProvider</RootNamespace>
+  </PropertyGroup>
+</Project>
